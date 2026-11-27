@@ -120,6 +120,14 @@ globalThis.__coda_setup__ = (key, scriptInfo) => {
   let requestSeq = 1
   const request = (url, options, callback) => {
     if (typeof options === 'function') { callback = options; options = {} }
+    if (typeof callback !== 'function') {
+      return new Promise((resolve, reject) => {
+        request(url, options || {}, (error, response) => {
+          if (error) reject(error)
+          else resolve(response)
+        })
+      })
+    }
     const { method = 'get', timeout, headers, body, form, formData, binary } = options || {}
     const id = String(requestSeq++)
     pendingRequests.set(id, callback)
@@ -279,6 +287,64 @@ globalThis.__coda_setup__ = (key, scriptInfo) => {
   }
   deepFreeze(lx)
   Object.defineProperty(globalThis, 'lx', { value: lx, writable: false, configurable: false, enumerable: true })
+  // Kumone parity: globals the Linglan script relies on at load. JavaScriptCore
+  // has no fetch, Buffer or Promise.any, and Coda's request used to be
+  // callback-only; Kumone polyfills all of them, and the script's remote-config
+  // fetch stalls without them (its exports never appear, so the legacy bridge
+  // below finds nothing and load times out).
+  if (typeof globalThis.fetch !== 'function') {
+    globalThis.fetch = (url, options) => new Promise((resolve, reject) => {
+      request(url, options || {}, (error, response, body) => {
+        if (error) return reject(error)
+        const text = typeof body === 'string' ? body : (body == null ? '' : JSON.stringify(body))
+        resolve({
+          ok: response.statusCode >= 200 && response.statusCode < 300,
+          status: response.statusCode,
+          statusCode: response.statusCode,
+          headers: response.headers || {},
+          text: () => Promise.resolve(text),
+          json: () => Promise.resolve(typeof body === 'string' ? JSON.parse(body) : body),
+        })
+      })
+    })
+  }
+  if (typeof globalThis.customFetch !== 'function') {
+    globalThis.customFetch = (url, options) => new Promise((resolve, reject) => {
+      request(url, options || {}, (error, response, body) => {
+        if (error) return reject(error)
+        resolve(typeof body === 'string' ? body : (body == null ? '' : JSON.stringify(body)))
+      })
+    })
+  }
+  if (typeof globalThis.Buffer === 'undefined') {
+    globalThis.Buffer = {
+      from: (value, encoding) => {
+        const buffer = utils.buffer.from(value == null ? '' : String(value), encoding || 'utf8')
+        buffer.toString = (outputEncoding) => utils.buffer.bufToString(buffer, outputEncoding || 'utf8')
+        return buffer
+      },
+      isBuffer: (value) => !!(value && value.__kumoneBuffer),
+    }
+  }
+  if (typeof Promise.any !== 'function') {
+    Promise.any = (iterable) => new Promise((resolve, reject) => {
+      const values = Array.prototype.slice.call(iterable || [])
+      if (!values.length) { reject(new Error('All promises were rejected')); return }
+      let pending = values.length
+      const errors = []
+      values.forEach((value, index) => {
+        Promise.resolve(value).then(resolve, (error) => {
+          errors[index] = error
+          pending -= 1
+          if (pending === 0) reject(new Error('All promises were rejected'))
+        })
+      })
+    })
+  }
+  if (!JSON.__kumoneOriginalParse) {
+    JSON.__kumoneOriginalParse = JSON.parse
+    JSON.parse = (value) => (value !== null && typeof value === 'object' ? value : JSON.__kumoneOriginalParse(value))
+  }
   // Kumone parity for old-format (CommonJS) scripts: the Linglan script
   // populates `module.exports` instead of registering through `lx`. The
   // `global` / `self` aliases and the `cerumusic` host object come from the
@@ -324,14 +390,14 @@ globalThis.__coda_setup__ = (key, scriptInfo) => {
   // because the script never declares itself with `lx.send(inited)` (Kumone
   // does not require that event; Coda does) — declare its platforms on its
   // behalf a short while later, from its own MUSIC_QUALITY map when present.
+  // The export is polled briefly, not read once: the script may fill it in
+  // asynchronously after a remote-config fetch.
   Object.defineProperty(globalThis, '__coda_legacy_bridge__', {
     enumerable: false,
     configurable: false,
     writable: false,
     value: () => {
       if (requestHandler) return
-      const plugin = (typeof module !== 'undefined' && module.exports) || {}
-      const musicPlugin = (typeof MusicPlugin !== 'undefined' && MusicPlugin) || {}
       const legacyId = (musicInfo) => (musicInfo && (musicInfo.musicId || musicInfo.songmid || musicInfo.id)) || ''
       const unwrapUrl = (value) => {
         if (typeof value === 'string') {
@@ -355,28 +421,22 @@ globalThis.__coda_setup__ = (key, scriptInfo) => {
         }
         return null
       }
-      let invoke = null
-      if (typeof plugin.musicUrl === 'function') {
-        invoke = ({ source, info }) => plugin.musicUrl(source, info.musicInfo, info.type)
-      } else if (typeof musicPlugin.getMusicUrl === 'function') {
-        invoke = ({ source, info }) => musicPlugin.getMusicUrl(source, legacyId(info.musicInfo), info.type)
-      } else if (typeof plugin.getMusicUrl === 'function') {
-        invoke = ({ source, info }) => plugin.getMusicUrl(source, legacyId(info.musicInfo), info.type)
-      }
-      if (!invoke) return
-      lx.on(lx.EVENT_NAMES.request, async ({ source, action, info }) => {
-        if (action !== 'musicUrl') throw new Error('Unsupported action')
-        const url = unwrapUrl(await Promise.resolve(invoke({ source, info })))
-        if (typeof url !== 'string' || !/^https?:/i.test(url)) throw new Error('Invalid music URL')
-        return url
+      const readLegacy = () => ({
+        plugin: (typeof module !== 'undefined' && module.exports) || {},
+        musicPlugin: (typeof MusicPlugin !== 'undefined' && MusicPlugin) || {},
       })
+      const resolveInvoke = (plugin, musicPlugin) => {
+        if (typeof plugin.musicUrl === 'function') return ({ source, info }) => plugin.musicUrl(source, info.musicInfo, info.type)
+        if (typeof musicPlugin.getMusicUrl === 'function') return ({ source, info }) => musicPlugin.getMusicUrl(source, legacyId(info.musicInfo), info.type)
+        if (typeof plugin.getMusicUrl === 'function') return ({ source, info }) => plugin.getMusicUrl(source, legacyId(info.musicInfo), info.type)
+        return null
+      }
       // The script never declares itself with `lx.send(inited)` (Kumone does
       // not require that event; Coda does, and load times out after 12s
-      // without it). Give it a short grace period to send its own, then
-      // declare the platforms it offers on its behalf: prefer the script's
-      // own MUSIC_QUALITY map, else fall back to NetEase alone with no
-      // listed tiers, so Coda passes its wanted token through untouched.
-      const legacySources = () => {
+      // without it). Declare the platforms it offers on its behalf: prefer
+      // the script's own MUSIC_QUALITY map, else fall back to NetEase alone
+      // with no listed tiers, so Coda passes its wanted token through untouched.
+      const legacySources = (plugin, musicPlugin) => {
         const fromMap = (map) => {
           const sources = {}
           for (const platform of PLATFORMS) {
@@ -396,12 +456,31 @@ globalThis.__coda_setup__ = (key, scriptInfo) => {
         if (Object.keys(found).length > 0) return found
         return { wy: { name: '', type: 'music', actions: ['musicUrl'], qualitys: [] } }
       }
-      setTimeout_(() => {
-        if (isInited) return
-        const sources = legacySources()
-        if (Object.keys(sources).length === 0) return
-        lx.send(lx.EVENT_NAMES.inited, { sources }).catch(() => {})
-      }, 3000)
+      // The script may populate its exports asynchronously (remote-config
+      // fetch, as Kumone's own comment notes). Check once now, then keep
+      // polling briefly: Kumone re-checks the export on every musicUrl call
+      // and never requires inited, while Coda's load times out after 12s.
+      const deadline = Date.now() + 9000
+      const poll = () => {
+        if (isInited || requestHandler) return
+        const { plugin, musicPlugin } = readLegacy()
+        const invoke = resolveInvoke(plugin, musicPlugin)
+        if (invoke) {
+          lx.on(lx.EVENT_NAMES.request, async ({ source, action, info }) => {
+            if (action !== 'musicUrl') throw new Error('Unsupported action')
+            const url = unwrapUrl(await Promise.resolve(invoke({ source, info })))
+            if (typeof url !== 'string' || !/^https?:/i.test(url)) throw new Error('Invalid music URL')
+            return url
+          })
+          setTimeout_(() => {
+            if (isInited) return
+            lx.send(lx.EVENT_NAMES.inited, { sources: legacySources(plugin, musicPlugin) }).catch(() => {})
+          }, 1000)
+          return
+        }
+        if (Date.now() < deadline) setTimeout_(poll, 500)
+      }
+      poll()
     },
   })
 }
