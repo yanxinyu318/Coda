@@ -116,8 +116,13 @@ final class LXScriptRuntime: @unchecked Sendable {
                     finishInit(.failure(RuntimeError.script(String(localized: "脚本错误：\(error)"))))
                     return
                 }
-                queue.asyncAfter(deadline: .now() + Self.initTimeout) { [weak self] in
-                    self?.finishInit(.failure(RuntimeError.initTimedOut))
+                // Watch for init: an uncaught async exception (a config fetch
+                // or decrypt that dies after eval) otherwise leaves no error
+                // channel, and the load just sits out the 12 seconds and
+                // reports a bare timeout. Surface it as the real failure.
+                let deadline = Date.now().addingTimeInterval(Self.initTimeout)
+                queue.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                    self?.checkInit(deadline: deadline)
                 }
             }
         }
@@ -168,6 +173,24 @@ final class LXScriptRuntime: @unchecked Sendable {
         initContinuation = nil
         if case .failure = result { context = nil }
         continuation.resume(with: result)
+    }
+
+    /// Polls while `load()` waits for `inited`: surfaces an uncaught async
+    /// exception as the real failure instead of a bare timeout, and enforces
+    /// the 12-second limit.
+    private func checkInit(deadline: Date) {
+        guard let context, initContinuation != nil else { return }
+        if let error = takeException(context) {
+            finishInit(.failure(RuntimeError.script(error)))
+            return
+        }
+        if Date.now() >= deadline {
+            finishInit(.failure(RuntimeError.initTimedOut))
+            return
+        }
+        queue.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            self?.checkInit(deadline: deadline)
+        }
     }
 
     private func finishCall(_ id: String, _ result: Result<String, Error>) {

@@ -319,7 +319,12 @@ globalThis.__coda_setup__ = (key, scriptInfo) => {
   if (typeof globalThis.Buffer === 'undefined') {
     globalThis.Buffer = {
       from: (value, encoding) => {
-        const buffer = utils.buffer.from(value == null ? '' : String(value), encoding || 'utf8')
+        // Do not String() binary input: String(Uint8Array) is "1,2,3" and
+        // destroys signature/encryption byte streams.
+        const input = value == null ? ''
+          : (typeof value === 'string' || Array.isArray(value) || ArrayBuffer.isView(value) || value instanceof ArrayBuffer ? value : String(value))
+        const buffer = utils.buffer.from(input, encoding || 'utf8')
+        buffer.__kumoneBuffer = true
         buffer.toString = (outputEncoding) => utils.buffer.bufToString(buffer, outputEncoding || 'utf8')
         return buffer
       },
@@ -429,6 +434,11 @@ globalThis.__coda_setup__ = (key, scriptInfo) => {
         if (typeof plugin.musicUrl === 'function') return ({ source, info }) => plugin.musicUrl(source, info.musicInfo, info.type)
         if (typeof musicPlugin.getMusicUrl === 'function') return ({ source, info }) => musicPlugin.getMusicUrl(source, legacyId(info.musicInfo), info.type)
         if (typeof plugin.getMusicUrl === 'function') return ({ source, info }) => plugin.getMusicUrl(source, legacyId(info.musicInfo), info.type)
+        const def = plugin && plugin.default
+        if (typeof def === 'function') return ({ source, info }) => def(source, info.musicInfo, info.type)
+        if (def && typeof def.musicUrl === 'function') return ({ source, info }) => def.musicUrl(source, info.musicInfo, info.type)
+        if (def && typeof def.getMusicUrl === 'function') return ({ source, info }) => def.getMusicUrl(source, legacyId(info.musicInfo), info.type)
+        if (typeof plugin === 'function') return ({ source, info }) => plugin(source, info.musicInfo, info.type)
         return null
       }
       // The script never declares itself with `lx.send(inited)` (Kumone does
@@ -460,7 +470,10 @@ globalThis.__coda_setup__ = (key, scriptInfo) => {
       // fetch, as Kumone's own comment notes). Check once now, then keep
       // polling briefly: Kumone re-checks the export on every musicUrl call
       // and never requires inited, while Coda's load times out after 12s.
-      const deadline = Date.now() + 9000
+      // Poll until just before the native 12s init timeout: a remote-config
+      // fetch (native request timeout 15s) landing after 9s used to be missed
+      // entirely, and the load then reported a bare timeout.
+      const deadline = Date.now() + 11000
       const poll = () => {
         if (isInited || requestHandler) return
         const { plugin, musicPlugin } = readLegacy()
@@ -472,10 +485,11 @@ globalThis.__coda_setup__ = (key, scriptInfo) => {
             if (typeof url !== 'string' || !/^https?:/i.test(url)) throw new Error('Invalid music URL')
             return url
           })
+          const grace = Date.now() < deadline - 1000 ? 1000 : 0
           setTimeout_(() => {
             if (isInited) return
             lx.send(lx.EVENT_NAMES.inited, { sources: legacySources(plugin, musicPlugin) }).catch(() => {})
-          }, 1000)
+          }, grace)
           return
         }
         if (Date.now() < deadline) setTimeout_(poll, 500)
