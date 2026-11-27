@@ -63,6 +63,15 @@ struct SettingsView: View {
                 }
                 #endif
 
+                #if os(iOS)
+                Section("外观") {
+                    Toggle("歌词与背景，随音乐一起流动", isOn: $settings.fluidBackgroundEnabled)
+                    Text("打开时播放页背景随音乐起伏流动；关闭后背景静止，只显示柔化后的封面")
+                    .font(Theme.Typography.caption)
+                    .foregroundStyle(.secondary)
+                }
+                #endif
+
                 // On iPhone the sheet's openDestination closes settings first.
                 StorageSpaceSections(model: storageModel, pendingDeletion: $pendingStorageDeletion,
                                      automaticLimitMB: automaticCacheLimitMB) {
