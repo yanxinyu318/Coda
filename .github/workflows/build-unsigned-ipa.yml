@@ -15,8 +15,10 @@ env:
 
 jobs:
   ios:
-    # Same runner as the upstream release job.
-    runs-on: macos-26
+    # macos-26 runners were unavailable all evening (27 Nov: three attempts
+    # cancelled, never acquired a runner). macos-15 ships Xcode 16.4 by
+    # default, which is enough for this project (Swift 5.0, tools 6.1).
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
         with:
