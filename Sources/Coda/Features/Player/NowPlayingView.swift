@@ -204,8 +204,10 @@ struct NowPlayingView: View {
     }
 
     private var backdrop: some View {
+        // The setting only stops the flow: with it off the surface keeps its
+        // last frame, a still softened cover, instead of animating.
         NowPlayingFluidBackground(artwork: artworkImage, artworkKey: player.currentTrack?.album.picUrl,
-                                  colors: colors, playing: player.isPlaying)
+                                  colors: colors, playing: player.isPlaying && settings.fluidBackgroundEnabled)
             .environment(\.colorScheme, backgroundColorScheme)
     }
 
