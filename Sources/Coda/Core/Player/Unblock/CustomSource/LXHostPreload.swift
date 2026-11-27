@@ -279,6 +279,23 @@ globalThis.__coda_setup__ = (key, scriptInfo) => {
   }
   deepFreeze(lx)
   Object.defineProperty(globalThis, 'lx', { value: lx, writable: false, configurable: false, enumerable: true })
+  // Kumone parity for old-format (CommonJS) scripts: the Linglan script
+  // populates `module.exports` instead of registering through `lx`. The
+  // `global` / `self` aliases and the `cerumusic` host object come from the
+  // same reference implementation; `module` / `exports` themselves are
+  // defined by the native side (top-level `var`, like Kumone) before the
+  // script runs, so they become real globals.
+  if (typeof global === 'undefined') globalThis.global = globalThis
+  if (typeof self === 'undefined') globalThis.self = globalThis
+  globalThis.cerumusic = {
+    request: (url, options, callback) => request(url, options, callback),
+    utils: lx.utils,
+    env: lx.env,
+    version: lx.version,
+    currentScriptInfo: lx.currentScriptInfo,
+    NoticeCenter: () => {},
+    stopRequests: () => {},
+  }
   globalThis.setTimeout = setTimeout_
   globalThis.clearTimeout = clearTimer
   globalThis.setInterval = setInterval_
@@ -296,6 +313,63 @@ globalThis.__coda_setup__ = (key, scriptInfo) => {
         case 'response': return handleResponse(data)
         case 'call': return handleCall(data)
       }
+    },
+  })
+
+  // Legacy bridge for old-format scripts. The native side calls this once,
+  // right after evaluating the imported script. If the script registered an
+  // `lx` request handler, this is a no-op. Otherwise, if it populated
+  // `module.exports` / `MusicPlugin` with a musicUrl entry point (Kumone's
+  // resolver order), install a handler that dispatches through it. The
+  // script is still expected to declare its sources with `lx.send(inited)`
+  // itself, as it does in Kumone; a script that never sends `inited` will
+  // still time out at load.
+  Object.defineProperty(globalThis, '__coda_legacy_bridge__', {
+    enumerable: false,
+    configurable: false,
+    writable: false,
+    value: () => {
+      if (requestHandler) return
+      const plugin = (typeof module !== 'undefined' && module.exports) || {}
+      const musicPlugin = (typeof MusicPlugin !== 'undefined' && MusicPlugin) || {}
+      const legacyId = (musicInfo) => (musicInfo && (musicInfo.musicId || musicInfo.songmid || musicInfo.id)) || ''
+      const unwrapUrl = (value) => {
+        if (typeof value === 'string') {
+          const text = value.trim()
+          if (text.startsWith('//')) return 'https:' + text
+          if (/^https?:\/\//i.test(text)) return text
+          if (text.startsWith('{') || text.startsWith('[')) {
+            try { return unwrapUrl(JSON.parse(text)) } catch (e) { return null }
+          }
+          return null
+        }
+        if (value != null && typeof value === 'object') {
+          for (const key of ['musicUrl', 'musicurl', 'url', 'playUrl', 'play_url', 'src']) {
+            const found = unwrapUrl(value[key])
+            if (found) return found
+          }
+          for (const container of ['data', 'result', 'response', 'body']) {
+            const found = unwrapUrl(value[container])
+            if (found) return found
+          }
+        }
+        return null
+      }
+      let invoke = null
+      if (typeof plugin.musicUrl === 'function') {
+        invoke = ({ source, info }) => plugin.musicUrl(source, info.musicInfo, info.type)
+      } else if (typeof musicPlugin.getMusicUrl === 'function') {
+        invoke = ({ source, info }) => musicPlugin.getMusicUrl(source, legacyId(info.musicInfo), info.type)
+      } else if (typeof plugin.getMusicUrl === 'function') {
+        invoke = ({ source, info }) => plugin.getMusicUrl(source, legacyId(info.musicInfo), info.type)
+      }
+      if (!invoke) return
+      lx.on(lx.EVENT_NAMES.request, async ({ source, action, info }) => {
+        if (action !== 'musicUrl') throw new Error('Unsupported action')
+        const url = unwrapUrl(await Promise.resolve(invoke({ source, info })))
+        if (typeof url !== 'string' || !/^https?:/i.test(url)) throw new Error('Invalid music URL')
+        return url
+      })
     },
   })
 }
