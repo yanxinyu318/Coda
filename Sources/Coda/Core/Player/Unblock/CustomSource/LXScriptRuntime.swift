@@ -95,7 +95,23 @@ final class LXScriptRuntime: @unchecked Sendable {
                     finishInit(.failure(RuntimeError.script(String(localized: "运行环境初始化失败：\(error)"))))
                     return
                 }
+                // Old-format (CommonJS) scripts populate `module.exports`.
+                // Define the shim at top level, exactly like Kumone, so the
+                // script sees it as a global instead of throwing
+                // `ReferenceError: Can't find variable: exports`.
+                context.evaluateScript("if (typeof module === 'undefined') { var module = { exports: {} }; var exports = module.exports; }")
+                if let error = takeException(context) {
+                    finishInit(.failure(RuntimeError.script(String(localized: "运行环境初始化失败：\(error)"))))
+                    return
+                }
                 context.evaluateScript(script)
+                if let error = takeException(context) {
+                    finishInit(.failure(RuntimeError.script(String(localized: "脚本错误：\(error)"))))
+                    return
+                }
+                // Bridge old-format scripts into the LX 2.0 request flow.
+                // No-op for scripts that registered an `lx` request handler.
+                context.objectForKeyedSubscript("__coda_legacy_bridge__")?.call(withArguments: [])
                 if let error = takeException(context) {
                     finishInit(.failure(RuntimeError.script(String(localized: "脚本错误：\(error)"))))
                     return
