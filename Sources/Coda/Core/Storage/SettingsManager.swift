@@ -110,6 +110,7 @@ final class SettingsManager: ObservableObject {
         static let desktopLyricsCentered = "settings.desktopLyricsCentered"
         static let mainWindowAmbientBackground = "settings.showMainWindowAmbientBackground"
         static let mainWindowAmbientBackgroundIntensity = "settings.mainWindowAmbientBackgroundIntensity"
+        static let fluidBackground = "settings.fluidBackground"
         static let enableAudioCache = "settings.enableAudioCache"
         static let audioCacheSizeMB = "settings.audioCacheSizeMB"
         static let audioCacheAutomatic = "settings.audioCacheAutomatic"
@@ -269,6 +270,12 @@ final class SettingsManager: ObservableObject {
     /// Retained for compatibility with existing views and older sync records.
     @Published private(set) var showMainWindowAmbientBackground = false
 
+    /// The now-playing page's artwork background flows with the music.
+    /// Off keeps the softened cover still. Local-only, not synced.
+    @Published var fluidBackgroundEnabled: Bool {
+        didSet { UserDefaults.standard.set(fluidBackgroundEnabled, forKey: Keys.fluidBackground) }
+    }
+
     /// Multiplier applied to the main interface's artwork tint.
     @Published var mainWindowAmbientBackgroundIntensity: Double {
         didSet {
@@ -318,6 +325,7 @@ final class SettingsManager: ObservableObject {
         #endif
         desktopLyricsCentered = defaults.object(forKey: Keys.desktopLyricsCentered) as? Bool ?? false
         defaults.set(false, forKey: Keys.mainWindowAmbientBackground)
+        fluidBackgroundEnabled = defaults.object(forKey: Keys.fluidBackground) as? Bool ?? true
         let storedAmbientBackgroundIntensity = defaults.object(
             forKey: Keys.mainWindowAmbientBackgroundIntensity
         ) as? Double ?? 1
