@@ -320,10 +320,10 @@ globalThis.__coda_setup__ = (key, scriptInfo) => {
   // right after evaluating the imported script. If the script registered an
   // `lx` request handler, this is a no-op. Otherwise, if it populated
   // `module.exports` / `MusicPlugin` with a musicUrl entry point (Kumone's
-  // resolver order), install a handler that dispatches through it. The
-  // script is still expected to declare its sources with `lx.send(inited)`
-  // itself, as it does in Kumone; a script that never sends `inited` will
-  // still time out at load.
+  // resolver order), install a handler that dispatches through it, and —
+  // because the script never declares itself with `lx.send(inited)` (Kumone
+  // does not require that event; Coda does) — declare its platforms on its
+  // behalf a short while later, from its own MUSIC_QUALITY map when present.
   Object.defineProperty(globalThis, '__coda_legacy_bridge__', {
     enumerable: false,
     configurable: false,
@@ -370,6 +370,38 @@ globalThis.__coda_setup__ = (key, scriptInfo) => {
         if (typeof url !== 'string' || !/^https?:/i.test(url)) throw new Error('Invalid music URL')
         return url
       })
+      // The script never declares itself with `lx.send(inited)` (Kumone does
+      // not require that event; Coda does, and load times out after 12s
+      // without it). Give it a short grace period to send its own, then
+      // declare the platforms it offers on its behalf: prefer the script's
+      // own MUSIC_QUALITY map, else fall back to NetEase alone with no
+      // listed tiers, so Coda passes its wanted token through untouched.
+      const legacySources = () => {
+        const fromMap = (map) => {
+          const sources = {}
+          for (const platform of PLATFORMS) {
+            const entry = map[platform]
+            if (entry == null) continue
+            const qualitys = Array.isArray(entry)
+              ? entry.filter((q) => typeof q === 'string')
+              : (entry && Array.isArray(entry.qualitys) ? entry.qualitys.filter((q) => typeof q === 'string') : [])
+            sources[platform] = { name: '', type: 'music', actions: ['musicUrl'], qualitys }
+          }
+          return sources
+        }
+        const map = (typeof MUSIC_QUALITY !== 'undefined' && MUSIC_QUALITY != null && typeof MUSIC_QUALITY === 'object' ? MUSIC_QUALITY : null)
+          || (plugin && plugin.MUSIC_QUALITY != null && typeof plugin.MUSIC_QUALITY === 'object' ? plugin.MUSIC_QUALITY : null)
+          || (musicPlugin && musicPlugin.MUSIC_QUALITY != null && typeof musicPlugin.MUSIC_QUALITY === 'object' ? musicPlugin.MUSIC_QUALITY : null)
+        const found = map ? fromMap(map) : {}
+        if (Object.keys(found).length > 0) return found
+        return { wy: { name: '', type: 'music', actions: ['musicUrl'], qualitys: [] } }
+      }
+      setTimeout_(() => {
+        if (isInited) return
+        const sources = legacySources()
+        if (Object.keys(sources).length === 0) return
+        lx.send(lx.EVENT_NAMES.inited, { sources }).catch(() => {})
+      }, 3000)
     },
   })
 }
