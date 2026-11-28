@@ -120,7 +120,7 @@ final class LXScriptRuntime: @unchecked Sendable {
                 // or decrypt that dies after eval) otherwise leaves no error
                 // channel, and the load just sits out the 12 seconds and
                 // reports a bare timeout. Surface it as the real failure.
-                let deadline = Date.now().addingTimeInterval(Self.initTimeout)
+                let deadline = Date.now.addingTimeInterval(Self.initTimeout)
                 queue.asyncAfter(deadline: .now() + 0.5) { [weak self] in
                     self?.checkInit(deadline: deadline)
                 }
@@ -184,7 +184,7 @@ final class LXScriptRuntime: @unchecked Sendable {
             finishInit(.failure(RuntimeError.script(error)))
             return
         }
-        if Date.now() >= deadline {
+        if Date.now >= deadline {
             finishInit(.failure(RuntimeError.initTimedOut))
             return
         }
